@@ -1,4 +1,4 @@
-"""Bodycam 녹화 -> 교전 구간 탐지 -> 세로 쇼츠 변환 -> YouTube 업로드."""
+"""Bodycam 녹화 -> KILL 표시와 내 사격 확인 -> 세로 쇼츠 변환 -> YouTube 업로드."""
 import argparse
 import datetime as dt
 import json
@@ -15,10 +15,12 @@ import numpy as np
 BASE = Path(__file__).resolve().parent
 CONFIG, STATE, OUTPUT = BASE / "config.json", BASE / "state.json", BASE / "output"
 CLIENT_SECRET, TOKEN = BASE / "client_secret.json", BASE / "token.json"
+KILL_LOG = BASE / "kills.log"
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 VIDEO_EXT = {".mp4", ".mkv", ".mov"}
 RATE, FRAME = 16000, 800  # 16kHz, 50ms 프레임
 FPS = RATE / FRAME
+FLASH = 0.35  # 내 총구 화염으로 인정할 밝아짐 비율 (시험 영상: 내 사격 0.5~0.6, 적 사격 0.25 이하)
 MAX_ATTEMPTS = 3
 POLL_SECONDS = 20
 STABLE_SECONDS = 30
@@ -36,6 +38,8 @@ def load_config():
         cfg.update(json.loads(CONFIG.read_text("utf-8-sig")))
     if cfg["privacy"] not in ("private", "unlisted", "public"):
         sys.exit('config.json 의 privacy 는 "private", "unlisted", "public" 중 하나여야 합니다.')
+    if cfg["layout"] not in ("full", "blur"):
+        sys.exit('config.json 의 layout 은 "full" 또는 "blur" 여야 합니다.')
     if not cfg["titles"]:
         sys.exit("config.json 의 titles 에 제목을 하나 이상 넣어주세요.")
     return cfg
@@ -107,81 +111,180 @@ def audio_levels(path):
     return np.concatenate(out) if out else np.array([])
 
 
-def find_shots(levels):
-    """갑자기 크게 튀는 소리(총성/폭발)의 시각(초) 목록."""
-    if levels.size < 4:
-        return np.array([])
-    floor = np.median(levels)
-    loud = max(floor + 12, np.max(levels) - 20, -50)
-    before = np.minimum(np.roll(levels, 1), np.roll(levels, 2))
-    before[:2] = levels[:2]
-    hits = np.flatnonzero((levels > loud) & (levels - before > 8))
-    shots, prev = [], -99
-    for i in hits:
-        if i - prev >= 2:
-            shots.append(i / FPS)
-            prev = i
-    return np.array(shots)
+def read_frames(path, vf, w, h, start=None, length=None):
+    """필터를 거친 작은 RGB 화면들을 한 장씩 돌려준다."""
+    cmd = [ffmpeg(), "-v", "error", "-nostdin", "-hwaccel", "auto"]
+    if start is not None:
+        cmd += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
+    cmd += ["-i", str(path), "-map", "0:v:0", "-an", "-vf", f"{vf},scale={w}:{h}:flags=area",
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    size = w * h * 3
+    while len(raw := proc.stdout.read(size)) == size:
+        yield np.frombuffer(raw, np.uint8).reshape(h, w, 3).astype(np.int16)
+    proc.stdout.close()
+    if proc.wait() != 0:
+        raise RuntimeError("화면을 읽을 수 없습니다 (녹화가 덜 끝났거나 손상된 파일)")
 
 
-def find_highlights(shots, duration, max_len, count, min_shots):
-    """총성이 가장 몰린 겹치지 않는 구간 [(시작, 길이)] 을 점수순으로 고른다."""
-    pre, post = 5.0, 3.0
-    span = max(max_len - pre - post, 1)
-    left, result = np.array(shots), []
-    while len(result) < count and left.size:
-        ends = np.searchsorted(left, left + span, side="right")
-        scores = ends - np.arange(left.size)
-        i = int(np.argmax(scores))
-        if scores[i] < min_shots:
-            break
-        group = left[i:ends[i]]
-        start = max(0.0, group[0] - pre)
-        end = min(duration, group[-1] + post)
-        if end - start < 12:  # 너무 짧은 교전은 앞뒤 상황을 더 보여준다
-            start = max(0.0, end - 12)
-            end = min(duration, start + 12)
-        result.append((round(float(start), 2), round(float(end - start), 2)))
-        # 이미 고른 구간과 겹칠 수 있는 총성은 후보에서 제거
-        left = left[(left < start - post) | (left > end + max(pre, 12))]
-    return result
+def has_kill_label(img):
+    """왼쪽 위 구석에 '어두운 상자 + 노란 글씨' 표시가 있는지."""
+    r, g, b = img[..., 0], img[..., 1], img[..., 2]
+    yellow = (r > 150) & (g > 130) & (b < 120) & (r - b > 80)
+    if yellow.sum() < 100:
+        return False
+    ys, xs = np.nonzero(yellow)
+    y0, y1 = np.percentile(ys, [2, 98]).astype(int)
+    x0, x1 = np.percentile(xs, [2, 98]).astype(int)
+    if x1 - x0 < y1 - y0 or yellow[y0:y1 + 1, x0:x1 + 1].mean() < 0.2:
+        return False
+    # 글씨 양옆의 상자 배경은 어둡고 균일하다 (햇빛이나 노란 벽과 구별)
+    pad = max(4, (y1 - y0) // 2)
+    sides = np.concatenate([img[y0:y1 + 1, max(0, x0 - 2 * pad):max(0, x0 - 3)].reshape(-1, 3),
+                            img[y0:y1 + 1, x1 + 4:x1 + 2 * pad].reshape(-1, 3)])
+    return len(sides) > 0 and sides.mean() < 45 and sides.std() < 18
+
+
+def find_presses(path):
+    """KILL 표시가 나타난 시각(초) 목록."""
+    fps, presses, run, last_seen = 5, [], 0, -99
+    # 1440p 기준 256x115 픽셀 구석
+    for i, img in enumerate(read_frames(path, f"fps={fps},crop=iw*0.1:ih*0.08:0:0", 256, 115)):
+        if not has_kill_label(img):
+            run = 0
+            continue
+        run += 1
+        if run == 2 and i - last_seen > 2:  # 두 번 연속 보여야 인정
+            presses.append((i - 1) / fps)
+        if run >= 2:
+            last_seen = i
+    return presses
+
+
+def logged_presses(path, duration):
+    """화면에 표시가 안 찍힌 녹화용: killkey 가 적어둔 누른 시각을 영상 시각으로 바꾼다."""
+    if not KILL_LOG.exists():
+        return []
+    begin = path.stat().st_mtime - duration
+    times = [float(t) - begin for t in KILL_LOG.read_text("utf-8").split()]
+    return [t for t in times if 0 <= t <= duration]
+
+
+def find_own_shots(path, start, length, levels):
+    """내가 쏜 시각 목록: 총구 화염으로 화면 전체가 한순간 번쩍이면서 동시에 큰 소리가 난 때.
+
+    남이 쏘면 소리는 나도 화면 전체가 이만큼 밝아지지 않는다.
+    """
+    fps = 60
+    red = np.array([f[..., 0].mean() for f in read_frames(path, f"fps={fps}", 160, 90, start, length)])
+    loud = np.median(levels) + 8 if levels.size else None
+    shots = []
+    for i in range(3, len(red) - 3):
+        around = np.r_[red[max(0, i - 6):i - 2], red[i + 3:i + 7]]
+        if not around.size:
+            continue
+        base = np.median(around)
+        if (red[i] - base) / (256 - base) < FLASH:
+            continue
+        t = start + i / fps
+        if loud is not None:
+            k = int(t * FPS)
+            near = levels[max(0, k - 3):k + 4]
+            if not near.size or near.max() < loud:
+                continue
+        if not shots or t - shots[-1] > 0.04:
+            shots.append(t)
+    return shots
+
+
+def camera_off_times(path, start, length):
+    """사망/로딩 화면(가운데 빨간 CAM DISCONNECTED 글씨)이 보이는 시각 목록."""
+    fps, out = 10, []
+    vf = f"fps={fps},crop=iw*0.3:ih*0.08:iw*0.35:ih*0.46"
+    for i, img in enumerate(read_frames(path, vf, 192, 29, start, length)):
+        r, g, b = img[..., 0], img[..., 1], img[..., 2]
+        red = (r > 90) & (g < r * 0.35) & (b < r * 0.35)
+        if 0.03 < red.mean() < 0.5 and red[:, :40].mean() < 0.02:
+            out.append(start + i / fps)
+    return out
+
+
+def group_kills(kills, max_len, before, after):
+    """가까운 킬은 한 쇼츠로 묶는다. kills 는 킬마다 (첫 발사, 마지막 발사)."""
+    groups = []
+    for first, last in sorted(set(kills)):
+        if groups and last + after - (groups[-1][0][0] - before) <= max_len:
+            groups[-1].append((first, last))
+        else:
+            groups.append([(first, last)])
+    return groups
 
 
 def pick_clips(path, cfg):
+    """쇼츠로 만들 구간 [{start, length, kills}] (kills 는 클립 안에서의 킬 시각)."""
     audio = has_audio(path)
     duration = media_duration(path)
-    if duration is not None and duration <= cfg["whole_clip_under_seconds"]:
-        return [(0.0, round(duration, 2))]  # 직접 저장한 짧은 리플레이는 통째로 사용
-    if not audio:
-        log("  소리가 없는 녹화라 하이라이트를 찾을 수 없습니다.")
-        return []
-    levels = audio_levels(path)
-    duration = duration or levels.size / FPS
-    shots = find_shots(levels)
-    clips = find_highlights(shots, duration, cfg["max_clip_seconds"],
-                            cfg["max_clips_per_recording"], cfg["min_shots"])
-    log(f"  총성 추정 {len(shots)}회, 하이라이트 {len(clips)}개")
+    levels = audio_levels(path) if audio else np.array([])
+    if duration is None:
+        duration = levels.size / FPS
+    presses = find_presses(path) or logged_presses(path, duration)
+    log(f"  KILL 표시 {len(presses)}개")
+    kills, window = [], cfg["shot_window_seconds"]
+    for press in presses:
+        start = max(0.0, press - window)
+        shots = find_own_shots(path, start, press - start + 0.2, levels)
+        at = f"{int(press // 60)}:{press % 60:04.1f}"
+        if shots:
+            log(f"  {at} 직전 {window}초 안에 내 사격 {len(shots)}발 확인")
+            kills.append((shots[0], shots[-1]))
+        else:
+            log(f"  {at} 직전 {window}초 안에 내가 쏜 흔적이 없어 무시")
+
+    before, after = cfg["seconds_before"], cfg["seconds_after"]
+    clips = []
+    for group in group_kills(kills, cfg["max_clip_seconds"], before, after):
+        first, last = group[0][0], group[-1][1]
+        start, end = max(0.0, first - before), min(duration, last + after)
+        for t in camera_off_times(path, start, end - start):
+            if t < first:
+                start = max(start, t + 0.3)
+            elif t > last:
+                end = min(end, max(t - 0.2, last + 0.5))
+        clips.append({"start": round(start, 2), "length": round(end - start, 2),
+                      "kills": [round(k[1] - start, 2) for k in group]})
     return clips
 
 
 # ---------- 세로 영상 ----------
 
-def render(src, start, length, dst, zoom):
+def render(src, clip, dst, cfg):
     dst.parent.mkdir(exist_ok=True)
-    zoom = max(1.0, float(zoom))
-    video = (
-        "[0:v:0]split[a][b];"
-        "[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-        "boxblur=12:2,eq=brightness=-0.12,scale=1080:1920,setsar=1[bg];"
-        f"[b]crop=iw/{zoom}:ih,scale=1080:1920:force_original_aspect_ratio=decrease,setsar=1[fg];"
-        "[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
-    )
+    # 구석의 성능 표시와 KILL 상자는 잘려 나간다
+    look = f"crop=iw:ih*0.975:0:ih*0.025,eq=gamma={float(cfg['brightness'])}"
+    if cfg["layout"] == "full":
+        video = (f"[0:v:0]{look},scale=1080:1920:force_original_aspect_ratio=increase,"
+                 "crop=1080:1920,setsar=1[base];")
+    else:
+        video = (f"[0:v:0]{look},split[a][b];"
+                 "[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+                 "boxblur=12:2,eq=brightness=-0.1,scale=1080:1920,setsar=1[bg];"
+                 "[b]crop=iw/1.4:ih,scale=1080:1920:force_original_aspect_ratio=decrease,setsar=1[fg];"
+                 "[bg][fg]overlay=(W-w)/2:(H-h)/2[base];")
+    cmd = [ffmpeg(), "-v", "error", "-nostdin", "-y", "-ss", str(clip["start"]), "-t", str(clip["length"]),
+           "-i", str(src)]
+    if cfg["kill_caption"]:
+        cmd += ["-loop", "1", "-framerate", "60", "-t", str(clip["length"]), "-i", str(BASE / "kill.png")]
+        shown = "+".join(f"between(t,{k},{k + 1.8:.2f})" for k in clip["kills"])
+        pop = "+".join(f"between(t,{k},{k + 0.15:.2f})*({k + 0.15:.2f}-t)*4" for k in clip["kills"])
+        video += (f"[1:v]scale=w='trunc(iw*(1+{pop})/2)*2':h=-2:eval=frame[cap];"
+                  f"[base][cap]overlay=x=(W-w)/2:y=330-h/2:enable='{shown}',format=yuv420p[v]")
+    else:
+        video += "[base]format=yuv420p[v]"
     tmp = dst.with_suffix(".part.mp4")
-    cmd = [ffmpeg(), "-v", "error", "-nostdin", "-y", "-ss", str(start), "-t", str(length), "-i", str(src),
-           "-filter_complex", video, "-map", "[v]", "-map", "0:a:0?",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-fpsmax", "60",
-           "-af", "loudnorm=I=-14:TP=-1.5", "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
-           "-movflags", "+faststart", str(tmp)]
+    cmd += ["-filter_complex", video, "-map", "[v]", "-map", "0:a:0?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-fpsmax", "60",
+            "-af", "loudnorm=I=-14:TP=-1.5", "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
+            "-t", str(clip["length"]), "-movflags", "+faststart", str(tmp)]
     done = subprocess.run(cmd, capture_output=True)
     if done.returncode:
         raise RuntimeError("변환 실패: " + done.stderr.decode("utf-8", "replace")[-500:])
@@ -290,16 +393,16 @@ def process_source(path, cfg, state):
     try:
         if not entry["clips"]:
             recorded = f"{dt.datetime.fromtimestamp(path.stat().st_mtime):%Y-%m-%d}"
-            for start, length in pick_clips(path, cfg):
+            for clip in pick_clips(path, cfg):
                 state["counter"] += 1
                 n = state["counter"]
-                entry["clips"].append({"n": n, "start": start, "length": length, "recorded": recorded,
+                entry["clips"].append({**clip, "n": n, "recorded": recorded,
                                        "file": str(OUTPUT / f"bodycam_{recorded}_{n:04d}.mp4"),
                                        "status": "planned", "attempts": 0})
             save_state(state)
         for clip in entry["clips"]:
             if clip["status"] == "planned":
-                render(path, clip["start"], clip["length"], Path(clip["file"]), cfg["zoom"])
+                render(path, clip, Path(clip["file"]), cfg)
                 clip["status"] = "rendered"
                 save_state(state)
                 log(f"  쇼츠 완성: {clip['file']} ({clip['length']:.0f}초)")
@@ -439,10 +542,10 @@ def main():
             log("종료합니다.")
     else:
         cfg = load_config()
-        for i, (start, length) in enumerate(pick_clips(args.file, cfg), 1):
+        for i, clip in enumerate(pick_clips(args.file, cfg), 1):
             dst = OUTPUT / f"test_{args.file.stem}_{i}.mp4"
-            render(args.file, start, length, dst, cfg["zoom"])
-            log(f"  {start:.0f}초부터 {length:.0f}초: {dst}")
+            render(args.file, clip, dst, cfg)
+            log(f"  {clip['start']:.0f}초부터 {clip['length']:.0f}초: {dst}")
 
 
 if __name__ == "__main__":
