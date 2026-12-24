@@ -279,9 +279,9 @@ def render(src, clip, dst, cfg):
     inputs, last, sound = 1, "base", "0:a:0"
     if cfg["watermark"] and WATERMARK.exists():
         cmd += ["-loop", "1", "-framerate", "60", "-t", length, "-i", str(WATERMARK)]
-        video += (f"[{inputs}:v]scale=300:120:force_original_aspect_ratio=decrease,format=rgba,"
+        video += (f"[{inputs}:v]scale={int(cfg['watermark_width'])}:-1,format=rgba,"
                   f"colorchannelmixer=aa={float(cfg['watermark_opacity'])}[mark];"
-                  f"[{last}][mark]overlay=30:1225-h[marked];")
+                  f"[{last}][mark]overlay=W-w-24:696[marked];")
         inputs, last = inputs + 1, "marked"
     if cfg["kill_caption"]:
         cmd += ["-loop", "1", "-framerate", "60", "-t", length, "-i", str(BASE / "kill.png")]
