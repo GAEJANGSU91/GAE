@@ -283,7 +283,7 @@ def render(src, clip, dst, cfg):
                   f"colorchannelmixer=aa={float(cfg['watermark_opacity'])}[mark];"
                   f"[{last}][mark]overlay=W-w-24:696[marked];")
         inputs, last = inputs + 1, "marked"
-    if cfg["kill_caption"]:
+    if cfg["kill_text"]:
         cmd += ["-loop", "1", "-framerate", "60", "-t", length, "-i", str(BASE / "kill.png")]
         shown = "+".join(f"between(t,{k},{k + 1.8:.2f})" for k in clip["kills"])
         pop = "+".join(f"between(t,{k},{k + 0.15:.2f})*({k + 0.15:.2f}-t)*4" for k in clip["kills"])

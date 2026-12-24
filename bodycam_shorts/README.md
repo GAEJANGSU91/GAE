@@ -55,7 +55,7 @@ NVIDIA App, OBS 등으로 녹화하고, **Bodycam 전용 폴더**에 저장되�
 | `upload` | `false`면 쇼츠만 만들고 올리지 않음 |
 | `max_uploads_per_day` | 하루 업로드 수. 넘치면 다음 날 올림 |
 | `zoom` | 확대 정도. 1.0(기본)은 가로 전체, 1.4는 양옆을 조금 자르고 크게, 3.2는 꽉 찬 화면(좌우 많이 잘림) |
-| `kill_caption` | KILL 자막 넣기 (`true` / `false`) |
+| `kill_text` | 쇼츠에 큰 KILL 글자 넣기. 기본 `false` |
 | `watermark`, `watermark_width`, `watermark_opacity` | 워터마크 넣기, 가로 크기(화면 폭 1080 기준), 진하기(0~1). 그림은 `watermark.png`를 원하는 로고(투명 배경 PNG)로 바꾸면 됩니다 |
 | `brightness` | 화면 밝기. 1.0이 원본 |
 | `video_seconds` | 쇼츠 하나의 길이. 기본 60, 최대 180 |
