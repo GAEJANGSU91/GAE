@@ -3,7 +3,7 @@
   "upload": true,
   "privacy": "private",
   "max_uploads_per_day": 3,
-  "layout": "full",
+  "zoom": 1.4,
   "kill_caption": true,
   "brightness": 1.25,
   "seconds_before": 8,

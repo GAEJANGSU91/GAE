@@ -38,8 +38,8 @@ def load_config():
         cfg.update(json.loads(CONFIG.read_text("utf-8-sig")))
     if cfg["privacy"] not in ("private", "unlisted", "public"):
         sys.exit('config.json 의 privacy 는 "private", "unlisted", "public" 중 하나여야 합니다.')
-    if cfg["layout"] not in ("full", "blur"):
-        sys.exit('config.json 의 layout 은 "full" 또는 "blur" 여야 합니다.')
+    if not 1 <= cfg["zoom"] <= 3.3:
+        sys.exit("config.json 의 zoom 은 1.0 부터 3.3 사이여야 합니다.")
     if not cfg["titles"]:
         sys.exit("config.json 의 titles 에 제목을 하나 이상 넣어주세요.")
     return cfg
@@ -261,15 +261,11 @@ def render(src, clip, dst, cfg):
     dst.parent.mkdir(exist_ok=True)
     # 구석의 성능 표시와 KILL 상자는 잘려 나간다
     look = f"crop=iw:ih*0.975:0:ih*0.025,eq=gamma={float(cfg['brightness'])}"
-    if cfg["layout"] == "full":
-        video = (f"[0:v:0]{look},scale=1080:1920:force_original_aspect_ratio=increase,"
-                 "crop=1080:1920,setsar=1[base];")
-    else:
-        video = (f"[0:v:0]{look},split[a][b];"
-                 "[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-                 "boxblur=12:2,eq=brightness=-0.1,scale=1080:1920,setsar=1[bg];"
-                 "[b]crop=iw/1.4:ih,scale=1080:1920:force_original_aspect_ratio=decrease,setsar=1[fg];"
-                 "[bg][fg]overlay=(W-w)/2:(H-h)/2[base];")
+    video = (f"[0:v:0]{look},split[a][b];"
+             "[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+             "boxblur=12:2,eq=brightness=-0.1,scale=1080:1920,setsar=1[bg];"
+             f"[b]crop=iw/{float(cfg['zoom'])}:ih,scale=1080:1920:force_original_aspect_ratio=decrease,setsar=1[fg];"
+             "[bg][fg]overlay=(W-w)/2:(H-h)/2[base];")
     cmd = [ffmpeg(), "-v", "error", "-nostdin", "-y", "-ss", str(clip["start"]), "-t", str(clip["length"]),
            "-i", str(src)]
     if cfg["kill_caption"]:

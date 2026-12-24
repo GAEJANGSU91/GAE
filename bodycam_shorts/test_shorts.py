@@ -93,13 +93,14 @@ class Pipeline(unittest.TestCase):
                 shorts.upload_pending(self.cfg, state)
                 self.assertEqual(up.call_count, calls)
 
-    def test_blur_layout(self):
+    def test_zoom_range(self):
         rec = self.dir / "b.mp4"
         make_recording(rec, 3)
-        self.cfg.update(layout="blur", kill_caption=False)
         out = self.dir / "o.mp4"
-        shorts.render(rec, {"start": 0, "length": 1, "kills": []}, out, self.cfg)
-        self.assertAlmostEqual(shorts.media_duration(out), 1, delta=0.2)
+        for zoom in (1, 3.2):
+            self.cfg.update(zoom=zoom, kill_caption=False)
+            shorts.render(rec, {"start": 0, "length": 1, "kills": []}, out, self.cfg)
+            self.assertAlmostEqual(shorts.media_duration(out), 1, delta=0.2)
 
     def test_logged_press(self):
         rec = self.dir / "l.mp4"
