@@ -138,8 +138,17 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(shorts.group_kills(kills, 4, 2.5, 60), [[(10, 11), (15, 16)], [(100, 100)]])
         self.assertEqual(len(shorts.group_kills(kills[:2], 4, 2.5, 10)), 2)
 
+    def test_default_metadata_is_english(self):
+        # PC 에 남아 있는 예전 한글 설정은 쓰이지 않아야 한다
+        shorts.CONFIG.write_text('{"titles": ["바디캠"], "description": "게임", "tags": ["바디캠"]}', "utf-8")
+        cfg = shorts.load_config()
+        for n in range(1, 5):
+            body = shorts.make_metadata(cfg, {"n": n, "recorded": "2026-01-01", "kills": 7})
+            self.assertTrue(str(body).isascii())
+            self.assertNotIn("{", body["snippet"]["title"])
+
     def test_title(self):
-        self.cfg["titles"] = ["<{n}>" + "가" * 200]
+        self.cfg["video_titles"] = ["<{n}>" + "가" * 200]
         title = shorts.make_metadata(self.cfg, {"n": 7, "recorded": "2026-01-01", "kills": 3})["snippet"]["title"]
         self.assertTrue(re.match("7가", title) and len(title) == 100)
 

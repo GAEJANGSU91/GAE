@@ -61,7 +61,7 @@ NVIDIA App, OBS 등으로 녹화하고, **Bodycam 전용 폴더**에 저장되�
 | `video_seconds` | 쇼츠 하나의 길이. 기본 60, 최대 180 |
 | `lead_seconds`, `tail_seconds` | 킬 장면마다 첫 발사 전, 마지막 발사 뒤로 넣을 시간(초) |
 | `shot_window_seconds` | KILL 버튼 전 몇 초까지 내 사격을 찾을지 |
-| `titles` | 번갈아 쓰는 제목. `{date}`, `{n}`(번호), `{kills}`(킬 수) 사용 가능 |
+| `video_titles`, `video_description`, `video_tags` | 유튜브 제목(번갈아 사용), 설명, 태그. `{date}`, `{n}`(번호), `{kills}`(킬 수) 사용 가능 |
 
 ## 알아둘 점
 

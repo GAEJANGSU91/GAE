@@ -15,10 +15,23 @@
   "shot_window_seconds": 5,
   "kill_key": 119,
   "kill_key_name": "F8",
-  "titles": [
-    "바디캠 킬 모음 {date} #{n} #shorts",
-    "이게 게임이라고? BODYCAM 킬 {kills}개 모음 #{n} #shorts"
+  "video_titles": [
+    "This Is NOT Real Footage | Bodycam Kill Montage #{n} #shorts",
+    "{kills}-Kill Montage in the Most Realistic FPS | Bodycam #{n} #shorts",
+    "Wait... This Is a Video Game? | Bodycam #{n} #shorts",
+    "60 Seconds of Pure Bodycam Kills #{n} #shorts"
   ],
-  "description": "게임: Bodycam (직접 플레이한 게임 영상입니다)\n\n#bodycam #바디캠 #fps #shorts",
-  "tags": ["bodycam", "바디캠", "fps", "게임", "shorts"]
+  "video_description": "Gameplay from the video game \"Bodycam\", played by me.\nThis is game footage, not real events.\n\nBODYCUT | One-minute kill montages\nSubscribe for the next one!\n\n#bodycam #fps #gaming #shorts",
+  "video_tags": [
+    "bodycam",
+    "bodycam game",
+    "bodycam gameplay",
+    "bodycam fps",
+    "realistic fps",
+    "fps",
+    "kill montage",
+    "gaming",
+    "BODYCUT",
+    "shorts"
+  ]
 }

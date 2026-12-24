@@ -43,8 +43,8 @@ def load_config():
         sys.exit("config.json 의 zoom 은 1.0 부터 3.3 사이여야 합니다.")
     if not 10 <= cfg["video_seconds"] <= 180:
         sys.exit("config.json 의 video_seconds 는 10 부터 180 사이여야 합니다.")
-    if not cfg["titles"]:
-        sys.exit("config.json 의 titles 에 제목을 하나 이상 넣어주세요.")
+    if not cfg["video_titles"]:
+        sys.exit("config.json 의 video_titles 에 제목을 하나 이상 넣어주세요.")
     return cfg
 
 
@@ -372,12 +372,12 @@ def youtube():
 
 def make_metadata(cfg, video):
     n = video["n"]
-    title = cfg["titles"][n % len(cfg["titles"])]
+    title = cfg["video_titles"][(n - 1) % len(cfg["video_titles"])]
     title = title.replace("{date}", video["recorded"]).replace("{n}", str(n)).replace("{kills}", str(video["kills"]))
     title = title.replace("<", "").replace(">", "")[:100]
     return {
-        "snippet": {"title": title, "description": cfg["description"],
-                    "tags": cfg["tags"], "categoryId": "20"},  # 20 = 게임
+        "snippet": {"title": title, "description": cfg["video_description"],
+                    "tags": cfg["video_tags"], "categoryId": "20", "defaultLanguage": "en"},  # 20 = 게임
         "status": {"privacyStatus": cfg["privacy"], "selfDeclaredMadeForKids": False},
     }
 
