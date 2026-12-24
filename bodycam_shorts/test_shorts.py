@@ -114,7 +114,7 @@ class Pipeline(unittest.TestCase):
         make_recording(rec, 3)
         out = self.dir / "o.mp4"
         for zoom in (1, 3.2):
-            self.cfg.update(zoom=zoom, kill_caption=False)
+            self.cfg.update(zoom=zoom, kill_caption=False, watermark=zoom == 1)
             shorts.render(rec, {"start": 0, "length": 1, "kills": []}, out, self.cfg)
             self.assertAlmostEqual(shorts.media_duration(out), 1, delta=0.2)
 

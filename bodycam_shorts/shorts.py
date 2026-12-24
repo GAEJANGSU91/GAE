@@ -16,7 +16,7 @@ BASE = Path(__file__).resolve().parent
 CONFIG, STATE, OUTPUT = BASE / "config.json", BASE / "state.json", BASE / "output"
 FLUSH = BASE / "flush.flag"
 CLIENT_SECRET, TOKEN = BASE / "client_secret.json", BASE / "token.json"
-KILL_LOG = BASE / "kills.log"
+KILL_LOG, WATERMARK = BASE / "kills.log", BASE / "watermark.png"
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 VIDEO_EXT = {".mp4", ".mkv", ".mov"}
 RATE, FRAME = 16000, 800  # 16kHz, 50ms 프레임
@@ -274,21 +274,27 @@ def render(src, clip, dst, cfg):
              "boxblur=12:2,eq=brightness=-0.1,scale=1080:1920,setsar=1[bg];"
              f"[b]crop=iw/{float(cfg['zoom'])}:ih,scale=1080:1920:force_original_aspect_ratio=decrease,setsar=1[fg];"
              "[bg][fg]overlay=(W-w)/2:(H-h)/2[base];")
-    cmd = [ffmpeg(), "-v", "error", "-nostdin", "-y", "-ss", str(clip["start"]), "-t", str(clip["length"]),
-           "-i", str(src)]
+    length = str(clip["length"])
+    cmd = [ffmpeg(), "-v", "error", "-nostdin", "-y", "-ss", str(clip["start"]), "-t", length, "-i", str(src)]
+    inputs, last, sound = 1, "base", "0:a:0"
+    if cfg["watermark"] and WATERMARK.exists():
+        cmd += ["-loop", "1", "-framerate", "60", "-t", length, "-i", str(WATERMARK)]
+        video += (f"[{inputs}:v]scale=300:120:force_original_aspect_ratio=decrease,format=rgba,"
+                  f"colorchannelmixer=aa={float(cfg['watermark_opacity'])}[mark];"
+                  f"[{last}][mark]overlay=30:1225-h[marked];")
+        inputs, last = inputs + 1, "marked"
     if cfg["kill_caption"]:
-        cmd += ["-loop", "1", "-framerate", "60", "-t", str(clip["length"]), "-i", str(BASE / "kill.png")]
+        cmd += ["-loop", "1", "-framerate", "60", "-t", length, "-i", str(BASE / "kill.png")]
         shown = "+".join(f"between(t,{k},{k + 1.8:.2f})" for k in clip["kills"])
         pop = "+".join(f"between(t,{k},{k + 0.15:.2f})*({k + 0.15:.2f}-t)*4" for k in clip["kills"])
-        video += (f"[1:v]scale=w='trunc(iw*(1+{pop})/2)*2':h=-2:eval=frame[cap];"
-                  f"[base][cap]overlay=x=(W-w)/2:y=330-h/2:enable='{shown}',format=yuv420p[v]")
-    else:
-        video += "[base]format=yuv420p[v]"
-    tmp = dst.with_suffix(".part.mp4")
-    sound = "0:a:0"
+        video += (f"[{inputs}:v]scale=w='trunc(iw*(1+{pop})/2)*2':h=-2:eval=frame[cap];"
+                  f"[{last}][cap]overlay=x=(W-w)/2:y=330-h/2:enable='{shown}'[captioned];")
+        inputs, last = inputs + 1, "captioned"
     if not has_audio(src):  # 이어 붙이려면 모든 장면에 소리 트랙이 있어야 한다
-        cmd += ["-f", "lavfi", "-t", str(clip["length"]), "-i", "anullsrc=r=48000:cl=stereo"]
-        sound = f"{2 if cfg['kill_caption'] else 1}:a:0"
+        cmd += ["-f", "lavfi", "-t", length, "-i", "anullsrc=r=48000:cl=stereo"]
+        sound = f"{inputs}:a:0"
+    video += f"[{last}]format=yuv420p[v]"
+    tmp = dst.with_suffix(".part.mp4")
     cmd += ["-filter_complex", video, "-map", "[v]", "-map", sound,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", "60",
             "-af", "loudnorm=I=-14:TP=-1.5", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k",
