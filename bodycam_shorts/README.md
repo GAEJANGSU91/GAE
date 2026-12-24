@@ -47,7 +47,7 @@ NVIDIA App, OBS 등으로 녹화하고, **Bodycam 전용 폴더**에 저장되�
 | `privacy` | `private`(기본) / `unlisted` / `public`. **자동 공개하려면 `public`** |
 | `upload` | `false`면 쇼츠만 만들고 올리지 않음 |
 | `max_uploads_per_day` | 하루 업로드 수. 넘치면 다음 날 올림 |
-| `zoom` | 확대 정도. 1.0은 가로 전체(위아래 여백 큼), 1.4가 기본, 3.2는 꽉 찬 화면(좌우 많이 잘림) |
+| `zoom` | 확대 정도. 1.0(기본)은 가로 전체, 1.4는 양옆을 조금 자르고 크게, 3.2는 꽉 찬 화면(좌우 많이 잘림) |
 | `kill_caption` | KILL 자막 넣기 (`true` / `false`) |
 | `brightness` | 화면 밝기. 1.0이 원본 |
 | `seconds_before`, `seconds_after` | 첫 발사 전, 마지막 발사 뒤로 넣을 시간(초) |

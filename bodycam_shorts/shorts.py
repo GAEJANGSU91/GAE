@@ -260,7 +260,7 @@ def pick_clips(path, cfg):
 def render(src, clip, dst, cfg):
     dst.parent.mkdir(exist_ok=True)
     # 구석의 성능 표시와 KILL 상자는 잘려 나간다
-    look = f"crop=iw:ih*0.975:0:ih*0.025,eq=gamma={float(cfg['brightness'])}"
+    look = f"crop=iw:ih*0.948:0:ih*0.052,eq=gamma={float(cfg['brightness'])}"
     video = (f"[0:v:0]{look},split[a][b];"
              "[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
              "boxblur=12:2,eq=brightness=-0.1,scale=1080:1920,setsar=1[bg];"
