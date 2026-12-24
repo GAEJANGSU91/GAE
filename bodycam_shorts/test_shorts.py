@@ -142,13 +142,20 @@ class Pipeline(unittest.TestCase):
         # PC 에 남아 있는 예전 한글 설정은 쓰이지 않아야 한다
         shorts.CONFIG.write_text('{"titles": ["바디캠"], "description": "게임", "tags": ["바디캠"]}', "utf-8")
         cfg = shorts.load_config()
-        for n in range(1, 5):
+        titles = []
+        for n in range(1, 301):
             body = shorts.make_metadata(cfg, {"n": n, "recorded": "2026-01-01", "kills": 7})
             self.assertTrue(str(body).isascii())
-            self.assertNotIn("{", body["snippet"]["title"])
+            titles.append(body["snippet"]["title"])
+        self.assertEqual(len(set(titles)), 300)
+        self.assertFalse(any("{" in x or not x.endswith("#shorts") for x in titles))
+        self.cfg.update(title_hooks=list("abcd"), title_endings=list("xy"))
+        made = {shorts.make_metadata(self.cfg, {"n": n, "recorded": "", "kills": 1})["snippet"]["title"]
+                for n in range(1, 9)}
+        self.assertEqual(len(made), 8)
 
     def test_title(self):
-        self.cfg["video_titles"] = ["<{n}>" + "가" * 200]
+        self.cfg["title_hooks"] = ["<{n}>" + "가" * 200]
         title = shorts.make_metadata(self.cfg, {"n": 7, "recorded": "2026-01-01", "kills": 3})["snippet"]["title"]
         self.assertTrue(re.match("7가", title) and len(title) == 100)
 

@@ -2,6 +2,7 @@
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import shutil
 import socket
@@ -43,8 +44,8 @@ def load_config():
         sys.exit("config.json 의 zoom 은 1.0 부터 3.3 사이여야 합니다.")
     if not 10 <= cfg["video_seconds"] <= 180:
         sys.exit("config.json 의 video_seconds 는 10 부터 180 사이여야 합니다.")
-    if not cfg["video_titles"]:
-        sys.exit("config.json 의 video_titles 에 제목을 하나 이상 넣어주세요.")
+    if not cfg["title_hooks"] or not cfg["title_endings"]:
+        sys.exit("config.json 의 title_hooks 와 title_endings 에 문구를 하나 이상 넣어주세요.")
     return cfg
 
 
@@ -372,7 +373,13 @@ def youtube():
 
 def make_metadata(cfg, video):
     n = video["n"]
-    title = cfg["video_titles"][(n - 1) % len(cfg["video_titles"])]
+    # 앞 문구와 뒤 문구를 함께 돌려 모든 조합을 다 쓸 때까지 같은 제목이 나오지 않는다
+    hooks, endings, i = cfg["title_hooks"], cfg["title_endings"], n - 1
+    shift = i // math.lcm(len(hooks), len(endings))
+    ending = endings[(i + shift) % len(endings)]
+    if video["kills"] == 1:
+        ending = ending.replace("{kills} Kills", "1 Kill")
+    title = f"{hooks[i % len(hooks)]} | {ending} #shorts"
     title = title.replace("{date}", video["recorded"]).replace("{n}", str(n)).replace("{kills}", str(video["kills"]))
     title = title.replace("<", "").replace(">", "")[:100]
     return {
