@@ -49,7 +49,7 @@ class Pipeline(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        for name in ("STATE", "OUTPUT", "CONFIG", "KILL_LOG"):
+        for name in ("STATE", "OUTPUT", "CONFIG", "KILL_LOG", "FLUSH"):
             p = mock.patch.object(shorts, name, self.dir / name.lower())
             p.start()
             self.addCleanup(p.stop)
@@ -59,32 +59,40 @@ class Pipeline(unittest.TestCase):
         rec = self.dir / "녹화 1.mp4"
         make_recording(rec, 50,
                        flashes=[15, 15.3, 40], sounds=[15, 15.3, 30],
-                       labels=[5, 16.5, 31, 41], camera_off=[(8, 10), (18, 19)])
+                       labels=[5, 16.5, 31, 41], camera_off=[(8, 10), (17.4, 19)])
         self.assertEqual(shorts.find_presses(rec), [5, 16.6, 31, 41])
         clips = shorts.pick_clips(rec, self.cfg)
         # 5초: 아무것도 없음, 31초: 남의 총소리뿐, 41초: 소리 없는 번쩍임 -> 모두 무시
         self.assertEqual(len(clips), 1)
         clip = clips[0]
         self.assertAlmostEqual(clip["start"] + clip["kills"][0], 15.3, delta=0.05)
-        self.assertTrue(10 < clip["start"] < 10.5)  # 로딩 화면 뒤부터
-        self.assertTrue(17 < clip["start"] + clip["length"] < 18)  # 사망 화면 전까지
+        self.assertAlmostEqual(clip["start"], 11, delta=0.05)
+        self.assertTrue(17 < clip["start"] + clip["length"] < 17.4)  # 사망 화면 전까지
 
-    def test_state_upload_and_limit(self):
-        rec = self.dir / "r.mp4"
-        make_recording(rec, 6, flashes=[3], sounds=[3], labels=[4])
+    def test_collect_join_upload(self):
         state = shorts.load_state()
-        clip = shorts.process_source(rec, self.cfg, state)["clips"][0]
-        info = subprocess.run([shorts.ffmpeg(), "-i", clip["file"]], capture_output=True).stderr.decode()
+        self.cfg.update(video_seconds=13)
+        for k in range(3):
+            rec = self.dir / f"r'{k}.mp4"
+            make_recording(rec, 7, flashes=[4], sounds=[4], labels=[5])
+            shorts.process_source(rec, self.cfg, state)
+            waiting = shorts.build_videos(self.cfg, state)
+            if k == 0:
+                self.assertAlmostEqual(waiting, 6.5, delta=0.1)
+                self.assertEqual(state["videos"], [])
+        # 앞의 두 킬이 한 영상으로, 세 번째는 다음 영상을 기다린다
+        self.assertEqual([v["kills"] for v in state["videos"]], [2])
+        video = state["videos"][0]["file"]
+        info = subprocess.run([shorts.ffmpeg(), "-i", video], capture_output=True).stderr.decode()
         self.assertIn("1080x1920", info)
         self.assertIn("Audio: aac", info)
-        self.assertAlmostEqual(shorts.media_duration(clip["file"]), clip["length"], delta=0.2)
+        self.assertAlmostEqual(shorts.media_duration(video), 13, delta=0.2)
+        shorts.build_videos(self.cfg, state, flush=True)
+        self.assertEqual([v["kills"] for v in state["videos"]], [2, 1])
+        self.assertEqual(list((shorts.OUTPUT / "kills").iterdir()), [])
+
         with mock.patch.object(shorts, "youtube", side_effect=shorts.UploadBlocked("x")):
             self.assertEqual(shorts.upload_pending(self.cfg, state), "x")
-        self.assertEqual(clip["status"], "rendered")
-        entry = next(iter(state["sources"].values()))
-        entry["clips"].append({**clip, "n": 2})
-        shorts.save_state(state)
-        self.cfg["max_uploads_per_day"] = 1
         with mock.patch.object(shorts, "youtube"), \
              mock.patch.object(shorts, "upload", side_effect=[{"id": "a"}, {"id": "b"}]) as up:
             for limit, calls in ((1, 1), (1, 1), (5, 2), (5, 2)):
@@ -92,6 +100,14 @@ class Pipeline(unittest.TestCase):
                 state = shorts.load_state()  # 재시작해도 중복 업로드 없음
                 shorts.upload_pending(self.cfg, state)
                 self.assertEqual(up.call_count, calls)
+
+    def test_split_into_videos(self):
+        f = shorts.split_into_videos
+        self.assertEqual(f([8] * 6, 60), [])
+        self.assertEqual(f([8] * 7, 60), [[0, 1, 2, 3, 4, 5, 6]])
+        self.assertEqual(f([20, 25, 20, 10], 60), [[0, 1]])
+        self.assertEqual(f([20, 25, 20, 10], 60, True), [[0, 1], [2, 3]])
+        self.assertEqual(f([60], 60), [[0]])
 
     def test_zoom_range(self):
         rec = self.dir / "b.mp4"
@@ -118,12 +134,13 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(entry["status"], "failed")
 
     def test_grouping(self):
-        kills = [(10, 11), (20, 21), (100, 100), (10, 11)]
-        self.assertEqual(shorts.group_kills(kills, 45, 8, 5), [[(10, 11), (20, 21)], [(100, 100)]])
+        kills = [(10, 11), (15, 16), (100, 100), (10, 11)]
+        self.assertEqual(shorts.group_kills(kills, 4, 2.5, 60), [[(10, 11), (15, 16)], [(100, 100)]])
+        self.assertEqual(len(shorts.group_kills(kills[:2], 4, 2.5, 10)), 2)
 
     def test_title(self):
         self.cfg["titles"] = ["<{n}>" + "가" * 200]
-        title = shorts.make_metadata(self.cfg, 7, "2026-01-01")["snippet"]["title"]
+        title = shorts.make_metadata(self.cfg, {"n": 7, "recorded": "2026-01-01", "kills": 3})["snippet"]["title"]
         self.assertTrue(re.match("7가", title) and len(title) == 100)
 
 

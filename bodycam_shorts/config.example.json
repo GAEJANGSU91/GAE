@@ -6,15 +6,15 @@
   "zoom": 1.0,
   "kill_caption": true,
   "brightness": 1.25,
-  "seconds_before": 8,
-  "seconds_after": 5,
-  "max_clip_seconds": 45,
+  "video_seconds": 60,
+  "lead_seconds": 4,
+  "tail_seconds": 2.5,
   "shot_window_seconds": 5,
   "kill_key": 119,
   "kill_key_name": "F8",
   "titles": [
-    "바디캠 KILL {date} #{n} #shorts",
-    "이게 게임이라고? BODYCAM {date} #{n} #shorts"
+    "바디캠 킬 모음 {date} #{n} #shorts",
+    "이게 게임이라고? BODYCAM 킬 {kills}개 모음 #{n} #shorts"
   ],
   "description": "게임: Bodycam (직접 플레이한 게임 영상입니다)\n\n#bodycam #바디캠 #fps #shorts",
   "tags": ["bodycam", "바디캠", "fps", "게임", "shorts"]

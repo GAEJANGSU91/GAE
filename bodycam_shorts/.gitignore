@@ -7,3 +7,4 @@ token.json
 state.json
 state.tmp
 kills.log
+flush.flag

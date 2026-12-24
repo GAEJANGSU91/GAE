@@ -1,4 +1,4 @@
-"""Bodycam 녹화 -> KILL 표시와 내 사격 확인 -> 세로 쇼츠 변환 -> YouTube 업로드."""
+"""Bodycam 녹화 -> KILL 표시와 내 사격 확인 -> 킬 장면을 모아 1분 쇼츠 -> YouTube 업로드."""
 import argparse
 import datetime as dt
 import json
@@ -14,6 +14,7 @@ import numpy as np
 
 BASE = Path(__file__).resolve().parent
 CONFIG, STATE, OUTPUT = BASE / "config.json", BASE / "state.json", BASE / "output"
+FLUSH = BASE / "flush.flag"
 CLIENT_SECRET, TOKEN = BASE / "client_secret.json", BASE / "token.json"
 KILL_LOG = BASE / "kills.log"
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
@@ -40,15 +41,18 @@ def load_config():
         sys.exit('config.json 의 privacy 는 "private", "unlisted", "public" 중 하나여야 합니다.')
     if not 1 <= cfg["zoom"] <= 3.3:
         sys.exit("config.json 의 zoom 은 1.0 부터 3.3 사이여야 합니다.")
+    if not 10 <= cfg["video_seconds"] <= 180:
+        sys.exit("config.json 의 video_seconds 는 10 부터 180 사이여야 합니다.")
     if not cfg["titles"]:
         sys.exit("config.json 의 titles 에 제목을 하나 이상 넣어주세요.")
     return cfg
 
 
 def load_state():
+    state = {"baseline_dir": None, "sources": {}, "videos": [], "counter": 0}
     if STATE.exists():
-        return json.loads(STATE.read_text("utf-8"))
-    return {"baseline_dir": None, "sources": {}, "counter": 0}
+        state.update(json.loads(STATE.read_text("utf-8")))
+    return state
 
 
 def save_state(state):
@@ -209,11 +213,12 @@ def camera_off_times(path, start, length):
     return out
 
 
-def group_kills(kills, max_len, before, after):
-    """가까운 킬은 한 쇼츠로 묶는다. kills 는 킬마다 (첫 발사, 마지막 발사)."""
+def group_kills(kills, lead, tail, max_len):
+    """장면이 서로 겹치는 킬은 한 장면으로 묶는다. kills 는 킬마다 (첫 발사, 마지막 발사)."""
     groups = []
     for first, last in sorted(set(kills)):
-        if groups and last + after - (groups[-1][0][0] - before) <= max_len:
+        if (groups and first - lead <= groups[-1][-1][1] + tail
+                and last + tail - (groups[-1][0][0] - lead) <= max_len):
             groups[-1].append((first, last))
         else:
             groups.append([(first, last)])
@@ -221,7 +226,7 @@ def group_kills(kills, max_len, before, after):
 
 
 def pick_clips(path, cfg):
-    """쇼츠로 만들 구간 [{start, length, kills}] (kills 는 클립 안에서의 킬 시각)."""
+    """킬 장면 구간 [{start, length, kills}] (kills 는 클립 안에서의 킬 시각)."""
     audio = has_audio(path)
     duration = media_duration(path)
     levels = audio_levels(path) if audio else np.array([])
@@ -240,11 +245,13 @@ def pick_clips(path, cfg):
         else:
             log(f"  {at} 직전 {window}초 안에 내가 쏜 흔적이 없어 무시")
 
-    before, after = cfg["seconds_before"], cfg["seconds_after"]
-    clips = []
-    for group in group_kills(kills, cfg["max_clip_seconds"], before, after):
+    lead, tail = cfg["lead_seconds"], cfg["tail_seconds"]
+    clips, previous_end = [], 0.0
+    for group in group_kills(kills, lead, tail, cfg["video_seconds"]):
         first, last = group[0][0], group[-1][1]
-        start, end = max(0.0, first - before), min(duration, last + after)
+        # 앞 장면과 같은 화면이 두 번 나오지 않게 한다
+        start = max(0.0, first - lead, min(previous_end, first - 0.5))
+        end = min(duration, last + tail, start + cfg["video_seconds"])
         for t in camera_off_times(path, start, end - start):
             if t < first:
                 start = max(start, t + 0.3)
@@ -252,13 +259,14 @@ def pick_clips(path, cfg):
                 end = min(end, max(t - 0.2, last + 0.5))
         clips.append({"start": round(start, 2), "length": round(end - start, 2),
                       "kills": [round(k[1] - start, 2) for k in group]})
+        previous_end = end
     return clips
 
 
 # ---------- 세로 영상 ----------
 
 def render(src, clip, dst, cfg):
-    dst.parent.mkdir(exist_ok=True)
+    dst.parent.mkdir(parents=True, exist_ok=True)
     # 구석의 성능 표시와 KILL 상자는 잘려 나간다
     look = f"crop=iw:ih*0.948:0:ih*0.052,eq=gamma={float(cfg['brightness'])}"
     video = (f"[0:v:0]{look},split[a][b];"
@@ -277,14 +285,48 @@ def render(src, clip, dst, cfg):
     else:
         video += "[base]format=yuv420p[v]"
     tmp = dst.with_suffix(".part.mp4")
-    cmd += ["-filter_complex", video, "-map", "[v]", "-map", "0:a:0?",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-fpsmax", "60",
-            "-af", "loudnorm=I=-14:TP=-1.5", "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
+    sound = "0:a:0"
+    if not has_audio(src):  # 이어 붙이려면 모든 장면에 소리 트랙이 있어야 한다
+        cmd += ["-f", "lavfi", "-t", str(clip["length"]), "-i", "anullsrc=r=48000:cl=stereo"]
+        sound = f"{2 if cfg['kill_caption'] else 1}:a:0"
+    cmd += ["-filter_complex", video, "-map", "[v]", "-map", sound,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", "60",
+            "-af", "loudnorm=I=-14:TP=-1.5", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k",
             "-t", str(clip["length"]), "-movflags", "+faststart", str(tmp)]
     done = subprocess.run(cmd, capture_output=True)
     if done.returncode:
         raise RuntimeError("변환 실패: " + done.stderr.decode("utf-8", "replace")[-500:])
     os.replace(tmp, dst)
+
+
+def join(parts, dst):
+    """같은 형식으로 만들어 둔 킬 장면들을 이어 붙인다."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    listing, tmp = dst.with_suffix(".txt"), dst.with_suffix(".part.mp4")
+    lines = ["file '" + Path(p).resolve().as_posix().replace("'", "'\\''") + "'" for p in parts]
+    listing.write_text("\n".join(lines), "utf-8")
+    done = subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0",
+                           "-i", str(listing), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                           "-movflags", "+faststart", str(tmp)], capture_output=True)
+    listing.unlink()
+    if done.returncode:
+        raise RuntimeError("합치기 실패: " + done.stderr.decode("utf-8", "replace")[-500:])
+    os.replace(tmp, dst)
+
+
+def split_into_videos(lengths, limit, flush=False):
+    """장면 길이 목록을 순서대로 채워 영상별 장면 번호로 나눈다. 덜 찬 마지막 묶음은 flush 일 때만 포함."""
+    videos, current, total = [], [], 0.0
+    for i, length in enumerate(lengths):
+        if current and total + length > limit:
+            videos.append(current)
+            current, total = [], 0.0
+        current.append(i)
+        total += length
+        if total >= limit * 0.9:  # 거의 찼으면 다음 킬을 기다리지 않는다
+            videos.append(current)
+            current, total = [], 0.0
+    return videos + ([current] if flush and current else [])
 
 
 # ---------- 유튜브 ----------
@@ -322,9 +364,10 @@ def youtube():
     return build("youtube", "v3", credentials=creds, cache_discovery=False)
 
 
-def make_metadata(cfg, n, recorded):
+def make_metadata(cfg, video):
+    n = video["n"]
     title = cfg["titles"][n % len(cfg["titles"])]
-    title = title.replace("{date}", recorded).replace("{n}", str(n))
+    title = title.replace("{date}", video["recorded"]).replace("{n}", str(n)).replace("{kills}", str(video["kills"]))
     title = title.replace("<", "").replace(">", "")[:100]
     return {
         "snippet": {"title": title, "description": cfg["description"],
@@ -392,16 +435,15 @@ def process_source(path, cfg, state):
             for clip in pick_clips(path, cfg):
                 state["counter"] += 1
                 n = state["counter"]
-                entry["clips"].append({**clip, "n": n, "recorded": recorded,
-                                       "file": str(OUTPUT / f"bodycam_{recorded}_{n:04d}.mp4"),
-                                       "status": "planned", "attempts": 0})
+                entry["clips"].append({**clip, "recorded": recorded, "status": "planned",
+                                       "file": str(OUTPUT / "kills" / f"kill_{recorded}_{n:04d}.mp4")})
             save_state(state)
         for clip in entry["clips"]:
             if clip["status"] == "planned":
                 render(path, clip, Path(clip["file"]), cfg)
-                clip["status"] = "rendered"
+                clip["status"] = "ready"
                 save_state(state)
-                log(f"  쇼츠 완성: {clip['file']} ({clip['length']:.0f}초)")
+                log(f"  킬 장면 저장: {clip['file']} ({clip['length']:.0f}초)")
         entry["status"] = "done"
     except (RuntimeError, OSError) as e:
         entry["attempts"] += 1
@@ -412,9 +454,41 @@ def process_source(path, cfg, state):
     return entry
 
 
+def build_videos(cfg, state, flush=False):
+    """모아둔 킬 장면이 정한 길이만큼 차면 쇼츠 하나로 합친다."""
+    ready = []
+    for clip in (c for e in state["sources"].values() for c in e["clips"] if c["status"] == "ready"):
+        if Path(clip["file"]).exists():
+            ready.append(clip)
+        else:  # 마음에 안 드는 장면을 지우면 쇼츠에 넣지 않는다
+            clip["status"] = "deleted"
+    groups = split_into_videos([c["length"] for c in ready], cfg["video_seconds"], flush)
+    for group in groups:
+        clips = [ready[i] for i in group]
+        n = len(state["videos"]) + 1
+        recorded = clips[-1]["recorded"]
+        dst = OUTPUT / f"bodycam_{recorded}_{n:04d}.mp4"
+        try:
+            join([c["file"] for c in clips], dst)
+        except (RuntimeError, OSError) as e:
+            log(f"  {e}")
+            return
+        kills = sum(len(c["kills"]) for c in clips)
+        state["videos"].append({"n": n, "recorded": recorded, "file": str(dst), "kills": kills,
+                                "status": "rendered", "attempts": 0})
+        for c in clips:
+            c["status"] = "used"
+        save_state(state)
+        for c in clips:
+            Path(c["file"]).unlink(missing_ok=True)
+        log(f"쇼츠 완성: {dst} (킬 {kills}개, {sum(c['length'] for c in clips):.0f}초)")
+    waiting = sum(c["length"] for c in ready) - sum(ready[i]["length"] for g in groups for i in g)
+    return waiting
+
+
 def upload_pending(cfg, state):
     """대기 중인 쇼츠를 하루 한도 안에서 업로드. 보류 사유가 있으면 문자열로 반환."""
-    clips = [c for e in state["sources"].values() for c in e["clips"]]
+    clips = state["videos"]
     today = f"{dt.date.today()}"
     room = cfg["max_uploads_per_day"] - sum(c.get("uploaded_on") == today for c in clips)
     pending = [c for c in clips if c["status"] == "rendered"]
@@ -429,7 +503,7 @@ def upload_pending(cfg, state):
                 save_state(state)
                 continue
             try:
-                result = upload(service, path, make_metadata(cfg, clip["n"], clip["recorded"]))
+                result = upload(service, path, make_metadata(cfg, clip))
             except RuntimeError as e:
                 clip["attempts"] += 1
                 if clip["attempts"] >= MAX_ATTEMPTS:
@@ -470,7 +544,7 @@ def watch(cfg, state, include_existing):
         state["baseline_dir"] = str(folder)
         save_state(state)
     log(f"감시 중: {folder}  (업로드={cfg['upload']}, 공개범위={cfg['privacy']}, 종료=Ctrl+C)")
-    retry_at, last_reason = 0, None
+    retry_at, last_reason, last_waiting = 0, None, 0
     while True:
         try:
             for p in list_videos(folder):
@@ -479,6 +553,13 @@ def watch(cfg, state, include_existing):
                     process_source(p, cfg, state)
         except OSError as e:  # 스캔 도중 파일이 지워지거나 드라이브가 빠진 경우
             log(f"폴더를 읽는 중 오류, 다시 시도합니다: {e}")
+        flush = FLUSH.exists()
+        waiting = build_videos(cfg, state, flush)
+        if flush:
+            FLUSH.unlink()
+        if waiting and waiting != last_waiting:
+            log(f"모인 킬 장면: {waiting:.0f}초 / {cfg['video_seconds']}초")
+        last_waiting = waiting
         if cfg["upload"] and time.time() >= retry_at:
             reason = upload_pending(cfg, state)
             if reason:
@@ -487,6 +568,25 @@ def watch(cfg, state, include_existing):
                     log(f"{reason} (10분마다 다시 시도)")
             last_reason = reason
         time.sleep(POLL_SECONDS)
+
+
+def test(files, cfg):
+    parts, lengths = [], []
+    for path in files:
+        log(f"분석: {path.name}")
+        for clip in pick_clips(path, cfg):
+            part = OUTPUT / "test" / f"{len(parts) + 1}.mp4"
+            render(path, clip, part, cfg)
+            parts.append(part)
+            lengths.append(clip["length"])
+    for i, group in enumerate(split_into_videos(lengths, cfg["video_seconds"], flush=True), 1):
+        dst = OUTPUT / f"test_{dt.datetime.now():%H%M%S}_{i}.mp4"
+        join([parts[k] for k in group], dst)
+        log(f"쇼츠 완성: {dst} (장면 {len(group)}개, {sum(lengths[k] for k in group):.0f}초)")
+    for part in parts:
+        part.unlink()
+    if not parts:
+        log("쇼츠로 만들 킬을 찾지 못했습니다.")
 
 
 def setup():
@@ -498,8 +598,9 @@ def setup():
     answer = input(f"폴더 [{guess}]: ").strip().strip('"') or guess
     if not answer or not Path(answer).is_dir():
         sys.exit(f"폴더를 찾을 수 없습니다: {answer}")
-    cfg["watch_dir"] = str(Path(answer).resolve())
-    CONFIG.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+    saved = json.loads(CONFIG.read_text("utf-8-sig")) if CONFIG.exists() else {}
+    saved["watch_dir"] = str(Path(answer).resolve())
+    CONFIG.write_text(json.dumps(saved, ensure_ascii=False, indent=2), "utf-8")
     print(f"저장했습니다: {CONFIG}")
 
 
@@ -521,8 +622,9 @@ def main():
     sub.add_parser("autostart", help="윈도우 시작 시 자동 실행")
     w = sub.add_parser("watch", help="폴더를 감시하며 자동 처리")
     w.add_argument("--include-existing", action="store_true", help="처음 실행 때 기존 영상도 처리")
-    t = sub.add_parser("test", help="업로드 없이 영상 하나를 쇼츠로 변환")
-    t.add_argument("file", type=Path)
+    sub.add_parser("flush", help="1분이 안 찼어도 지금까지 모인 킬로 쇼츠 만들기")
+    t = sub.add_parser("test", help="업로드 없이 영상들의 킬을 모아 쇼츠로 변환")
+    t.add_argument("files", type=Path, nargs="+")
     args = ap.parse_args()
 
     if args.cmd == "setup":
@@ -536,12 +638,11 @@ def main():
             watch(load_config(), load_state(), args.include_existing)
         except KeyboardInterrupt:
             log("종료합니다.")
+    elif args.cmd == "flush":
+        FLUSH.touch()
+        print("run.bat 이 켜져 있으면 곧 지금까지 모인 킬로 쇼츠를 만듭니다.")
     else:
-        cfg = load_config()
-        for i, clip in enumerate(pick_clips(args.file, cfg), 1):
-            dst = OUTPUT / f"test_{args.file.stem}_{i}.mp4"
-            render(args.file, clip, dst, cfg)
-            log(f"  {clip['start']:.0f}초부터 {clip['length']:.0f}초: {dst}")
+        test(args.files, load_config())
 
 
 if __name__ == "__main__":
