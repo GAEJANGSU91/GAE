@@ -1,0 +1,17 @@
+{
+  "watch_dir": "",
+  "upload": true,
+  "privacy": "private",
+  "max_uploads_per_day": 3,
+  "max_clips_per_recording": 2,
+  "max_clip_seconds": 45,
+  "min_shots": 6,
+  "whole_clip_under_seconds": 60,
+  "zoom": 1.4,
+  "titles": [
+    "바디캠 실전 교전 {date} #{n} #shorts",
+    "이게 게임이라고? BODYCAM {date} #{n} #shorts"
+  ],
+  "description": "게임: Bodycam (직접 플레이한 게임 영상입니다)\n\n#bodycam #바디캠 #fps #shorts",
+  "tags": ["bodycam", "바디캠", "fps", "게임", "shorts"]
+}
